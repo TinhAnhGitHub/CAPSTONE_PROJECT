@@ -1,4 +1,3 @@
-import json
 import asyncio
 
 from loguru import logger
@@ -36,10 +35,12 @@ class QwenASRClient:
 
     async def _transcribe_single(self, audio_path: str) -> str:
         with open(audio_path, "rb") as f:
+            # llama-server only serves response_format="json"; the vLLM server's "text" mode returned a
+            # JSON string. Both end up as {"text": ...} for parse_asr_response.
             response = await self.client.audio.transcriptions.create(
-                model=self.model_name, file=f, response_format="text"
+                model=self.model_name, file=f, response_format="json"
             )
-        return json.loads(response)
+        return {"text": response.text}
 
     async def ainfer(self, audio_paths: list[str]) -> list[dict] | None:
         """Transcribe a list of audio files concurrently."""

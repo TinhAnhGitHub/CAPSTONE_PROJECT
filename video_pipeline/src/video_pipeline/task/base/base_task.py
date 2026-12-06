@@ -1,4 +1,6 @@
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Generic, TypeVar
@@ -14,6 +16,22 @@ from video_pipeline.task.base.cache_keys import CACHE_KEY_FUNCTIONS
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
+CacheKeyFn = Callable[[Any, dict[str, Any]], str | None]
+
+
+def _in_cache_folder(key_fn: CacheKeyFn, task_name: str) -> CacheKeyFn:
+    """Wrap a cache key function so its results land under cache/<task-slug>/ in result storage.
+
+    Prefect uses the cache key as the object name in the result bucket, so the prefix groups
+    the cached results by task instead of leaving them all at the bucket root.
+    """
+    folder = re.sub(r"[^a-z0-9]+", "-", task_name.lower()).strip("-")
+
+    def key_in_folder(context: object, parameters: dict[str, Any]) -> str | None:
+        key = key_fn(context, parameters)
+        return None if key is None else f"cache/{folder}/{key}"
+
+    return key_in_folder
 
 
 class TaskConfig(BaseModel):
@@ -73,7 +91,9 @@ class TaskConfig(BaseModel):
 
         if self.cache_enabled:
             if self.cache_key_fn and self.cache_key_fn in CACHE_KEY_FUNCTIONS:
-                kwargs["cache_key_fn"] = CACHE_KEY_FUNCTIONS[self.cache_key_fn]
+                kwargs["cache_key_fn"] = _in_cache_folder(
+                    CACHE_KEY_FUNCTIONS[self.cache_key_fn], self.name
+                )
             else:
                 kwargs["cache_policy"] = INPUTS
 

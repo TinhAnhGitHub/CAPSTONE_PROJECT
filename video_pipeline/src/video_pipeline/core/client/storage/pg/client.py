@@ -49,9 +49,14 @@ class PostgresClient:
         return self._sessionmaker()
 
     async def save_artifact(self, metadata: ArtifactMetadata) -> str:
-        """Save artifact metadata to PostgreSQL."""
+        """Save artifact metadata to PostgreSQL, replacing an earlier row with the same id.
+
+        Artifact ids are deterministic, so a re-run of a video (after its cached task results
+        were cleared) writes the same ids again; the row is updated and its lineage kept.
+        """
         self._ensure_engine()
         async with self.get_session() as session:
+            existing = await session.get(ArtifactSchema, metadata.artifact_id)
             artifact = ArtifactSchema(
                 artifact_id=metadata.artifact_id,
                 artifact_type=metadata.artifact_type,
@@ -60,10 +65,10 @@ class PostgresClient:
                 user_id=metadata.user_id,
                 artifact_metadata=metadata.artifact_metadata,
             )
-            session.add(artifact)
+            await session.merge(artifact)
             await session.flush()
 
-            if len(metadata.lineage_parents) > 0:
+            if existing is None and len(metadata.lineage_parents) > 0:
                 for parent_id in {pid for pid in metadata.lineage_parents if pid}:
                     lineage = ArtifactLineageSchema(
                         parent_artifact_id=parent_id,

@@ -64,6 +64,10 @@ def parse_asr_response(raw: str) -> str:
     Extract only non-Chinese transcription text from Qwen3-ASR output.
     """
 
+    # llama.cpp puts the "language X" header in the reasoning block, so its text has no <asr_text> tag.
+    if "<asr_text>" not in raw:
+        return re.sub(r'\s+', ' ', re.sub(r'[\u4e00-\u9fff]+', '', raw)).strip()
+
     parts = re.findall(
         r'language\s+([^<]+)<asr_text>(.*?)(?=language\s+[^<]+<asr_text>|$)',
         raw,

@@ -34,6 +34,17 @@ class OpenRouterConfig(BaseModel):
     temperature: float = 0.6
     timeout: int = 120
     reasoning_effort: str = "none"
+    # Local llama.cpp servers: send the output model's JSON schema as response_format, so the
+    # server's grammar forces valid JSON within the schema's limits (maxItems, maxLength).
+    json_schema: bool = False
+    # Put in front of the structured-output instructions, in the same system message.
+    system_prompt: str = ""
+
+    @staticmethod
+    def options_from(task_kwargs: dict) -> dict:
+        """Pick the client options a task's additional_kwargs may set."""
+        keys = ("timeout", "temperature", "max_tokens", "json_schema", "system_prompt")
+        return {key: task_kwargs[key] for key in keys if key in task_kwargs}
 
     def __post_init__(self):
         if self.api_key is None:
@@ -84,18 +95,29 @@ class OpenRouterClient:
 
     def as_structured_llm(self, output_cls: type[T], max_retries: int = 5, retry_delay: float = 2.0):
         parser = PydanticOutputParser(pydantic_object=output_cls)
+        llm = self.llm
+        if self.config.json_schema:
+            llm = llm.bind(
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": output_cls.__name__,
+                        "schema": output_cls.model_json_schema(),
+                    },
+                }
+            )
 
         async def ainvoke(messages: list[BaseMessage], **kwargs) -> tuple[T, dict]:
             format_instructions = parser.get_format_instructions()
-            augmented = [
-                SystemMessage(content=f"You must respond with valid JSON.\n{format_instructions}"),
-                *messages,
-            ]
+            system = f"You must respond with valid JSON.\n{format_instructions}"
+            if self.config.system_prompt:
+                system = f"{self.config.system_prompt}\n\n{system}"
+            augmented = [SystemMessage(content=system), *messages]
 
             last_error = None
             for attempt in range(max_retries):
                 try:
-                    response = await self.llm.ainvoke(augmented, **kwargs)
+                    response = await llm.ainvoke(augmented, **kwargs)
                     usage = self._extract_usage(response)
                     from typing import cast
                     raw = (

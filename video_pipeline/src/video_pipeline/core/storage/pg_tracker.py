@@ -44,7 +44,7 @@ class ArtifactPersistentVisitor:
     async def visit_artifact(
         self, artifact: "BaseArtifact", upload_to_minio: BinaryIO | None = None
     ):
-        metadata = artifact.metadata or {}
+        metadata = dict(artifact.metadata or {})  # a copy: do not grow the artifact's own dict
         metadata.update(**artifact.model_dump(mode="json"))
         metadata = sanitize_metadata_value(metadata)
         if upload_to_minio:

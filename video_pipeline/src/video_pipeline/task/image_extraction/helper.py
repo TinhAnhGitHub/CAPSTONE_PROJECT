@@ -73,4 +73,4 @@ def get_segment_frame_indices(start: int, end: int, n: int) -> list[int]:
         return []
     total = end - start
     segment_return =  [start + (i + 1) * total // (n + 1) for i in range(n)]
-    return list(set(segment_return))
+    return sorted(set(segment_return))

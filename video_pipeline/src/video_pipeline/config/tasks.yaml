@@ -30,6 +30,30 @@ tasks:
       model_version: "01"
       min_segments: 4
 
+  segment_plan:
+    name: "Segment Plan"
+    description: "Cut the video into ~20 s segments that end at pauses in speech (data flow; replaces shot detection)"
+    stage: "Analysis"
+    tags:
+      - "preprocess"
+    retries: 2
+    retry_delay_seconds: 10
+    timeout_seconds: 600
+    cache_enabled: true
+    cache_expiration_seconds: 2592000
+    cache_key_fn: "segment_plan_cache_key"
+    additional_kwargs:
+      # Each cut aims at target_sec after the previous one and moves to the middle of the
+      # nearest pause within window_sec; with none in reach it cuts at the target. Segments
+      # stay within min_sec..max_sec. Silent videos get even target_sec chunks.
+      target_sec: 20
+      window_sec: 6
+      min_sec: 8
+      max_sec: 30
+      # ffmpeg silencedetect: quieter than silence_db for at least silence_min_sec.
+      silence_db: -35
+      silence_min_sec: 0.4
+
   asr_transcription:
     name: "ASR Transcription"
     description: "Transcribe audio to text using automatic speech recognition"
@@ -38,14 +62,14 @@ tasks:
       - "asr-task"
     retries: 2
     retry_delay_seconds: 5
-    timeout_seconds: 300
+    timeout_seconds: 1800
     cache_enabled: true
     cache_expiration_seconds: 2592000  
     cache_key_fn: "asr_batch_cache_key"
 
     additional_kwargs:
-      model_name: "Qwen/Qwen3-ASR-0.6B"
-      client_url: "http://qwen3-asr:80/v1"
+      model_name: "Qwen/Qwen3-ASR-1.7B"
+      client_url: "http://qwen3-asr:8080/v1"
 
   audio_segmentation:
     name: "Audio Segmentation"
@@ -55,13 +79,18 @@ tasks:
       - "audio-segment-task"
     retries: 2
     retry_delay_seconds: 5
-    timeout_seconds: 300
+    timeout_seconds: 1800
     cache_enabled: true
     cache_expiration_seconds: 2592000
     cache_key_fn: "audio_segment_cache_key"
 
     additional_kwargs:
-      model: "google/gemini-2.5-flash-lite"
+      model: "lfm3-omni-2b"
+      base_url: "http://lfm3-omni:8080/v1"
+      timeout: 600
+      temperature: 0
+      max_tokens: 2048
+      json_schema: true
       batch_size: 2
       min_duration_sec: 30
 
@@ -117,22 +146,28 @@ tasks:
 
   segment_caption:
     name: "Segment Caption"
-    description: "Generate captions for audio segments using VLM with visual frames and audio transcript"
+    description: "Caption planned segments (computer-use actions) from timestamped frames and the optional transcript"
     stage: "Analysis"
     tags:
       - "llm-task"
     retries: 2
     retry_delay_seconds: 5
-    timeout_seconds: 300
+    timeout_seconds: 3600
     cache_enabled: true
     cache_expiration_seconds: 2592000  
     cache_key_fn: "segment_caption_cache_key"
 
     additional_kwargs:
-      model: "google/gemini-2.5-flash-lite"
-      base_url: "https://openrouter.ai/api/v1"
-      n_frames: 4
-      max_concurrent: 5
+      model: "lfm3-omni-2b"
+      base_url: "http://lfm3-omni:8080/v1"
+      timeout: 600
+      temperature: 0
+      max_tokens: 2048
+      json_schema: true
+      # Segments come from the segment_plan task (~20 s, ending at pauses in speech), so
+      # the 8 frames are about 2.5 s apart.
+      n_frames: 8
+      max_concurrent: 8
 
   segment_caption_embedding:
     name: "Segment Caption Embedding"
@@ -206,15 +241,21 @@ tasks:
       - "structured-output"
     retries: 2
     retry_delay_seconds: 5
-    timeout_seconds: 300
+    timeout_seconds: 3600
     cache_enabled: true
     cache_expiration_seconds: 2592000
     cache_key_fn: "image_batch_cache_key_caption"
 
     additional_kwargs:
-      model: "google/gemini-2.5-flash-lite"
-      base_url: "https://openrouter.ai/api/v1"
-      max_concurrent: 10
+      model: "lfm3-omni-2b"
+      base_url: "http://lfm3-omni:8080/v1"
+      timeout: 600
+      temperature: 0
+      max_tokens: 2048
+      json_schema: true
+      # LFM3-Omni model card's grounding prompt for image understanding.
+      system_prompt: "Answer questions about the provided image. Base every answer only on what can be seen."
+      max_concurrent: 16
 
   ocr_indexing:
     name: "OCR Indexing"
