@@ -1,0 +1,35 @@
+# Overlay for the CUA data run: keep only what video_data_flow needs.
+#
+# Qdrant, ArangoDB, Elasticsearch and the search API move behind the "full" profile, so a plain `up` skips them.
+# The worker gets the Triton address, a small Dask cluster, memory caps and the export folder on the sub disk.
+# Use with ../scripts/cua-data-up.sh (sets DOCKER_LOCAL_VOLUME to a separate state folder).
+services:
+  postgres:
+    mem_limit: 2g
+  redis:
+    mem_limit: 1g
+  minio:
+    mem_limit: 2g
+  prefect-server:
+    mem_limit: 2g
+  prefect-services:
+    mem_limit: 1g
+  prefect-worker:
+    mem_limit: 24g  # 12g OOM-killed Dask workers with 6 concurrent runs
+    environment:
+      TRITON_URL: triton-server:8001
+      DASK_N_WORKERS: "1"
+      DASK_THREADS_PER_WORKER: "4"
+      # DASK_PROCESSES must stay true (the default): with "false" (threads in the flow process) every run
+      # hung after its cached steps (2026-12-06). Each video's Dask processes cost ~2 GB of RAM instead.
+    volumes:
+      - "${CUA_EXPORT_DIR:-/media/tinhanhnguyen/main/cua_data/export}:/data/cua_export"
+      - "${CUA_VIDEO_DIR:-/media/tinhanhnguyen/main/cua_data/videos}:/data/videos:ro"
+  video-pipeline-api:
+    profiles: ["full"]
+  qdrant:
+    profiles: ["full"]
+  arangodb:
+    profiles: ["full"]
+  elasticsearch:
+    profiles: ["full"]

@@ -1,0 +1,252 @@
+# Local inference for the CUA data run (video -> chunks -> transcript -> captions), on one 12 GB GPU.
+#
+#   lfm3-omni        LFM3-VL-2B Q8 on the GPU (was LFM3-Omni-2B): segment captions. 24 slots share a 256k q8_0 KV pool.
+#   qwen3-asr        Qwen3-ASR-1.7B Q8 on the GPU: speech recognition, 8 slots.
+#                    Together about 10.6 GB at full load (measured with the desktop's ~0.5 GB).
+#   triton-server    TransNetV2 shot detection (autoshot) on CPU.
+#   inkling-caption  The earlier caption model (Inkling-2-Mini, about 11 GB with its experts split to RAM).
+#                    Behind the "inkling" profile; it does not fit next to the two above.
+#
+# Start with ../video_pipeline/scripts/cua-data-up.sh, which also brings up the trimmed pipeline stack.
+name: cua-data-inference
+
+x-llama-image: &llama-image ghcr.io/ggml-org/llama.cpp@sha256:c4077ed0aa6ac77c36651245188580cd39e28a6389c538431c8bcb4008871396
+
+services:
+  lfm3-omni:
+    # Bit-exact LFM3 CUDA optimizations (llama.cpp 7258196b + branch lfm3-llm afe5a29): ~8% faster
+    # prefill, ~12% faster time-to-first-token on images; outputs identical to stock. Built from
+    # /media/tinhanhnguyen/sub/scratch/lfm3-opt/docker (see LFM3-OPTIMIZATIONS.md there).
+    # Roll back by switching to *llama-image.
+    image: llama-cpp-lfm3-opt:afe5a29-ffmpeg  # ffmpeg is needed: mtmd decodes WebP frames through it
+    container_name: lfm3-omni
+    environment:
+      # glibc kept ~17 GB of anonymous RAM from per-request image buffers spread over many
+      # malloc arenas; two arenas bound that retention.
+      MALLOC_ARENA_MAX: "2"
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - "/media/tinhanhnguyen/sub/system/models/lfm3_vl_2b:/models:ro"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - -m
+      - /models/LFM3-VL-2B-Q8_0.gguf
+      - --mmproj
+      - /models/mmproj-LFM3-VL-2B-BF16.gguf
+      # Serves LFM3-VL-2B (images + text, no audio). The service name and the old alias stay so
+      # tasks.yaml (model "lfm3-omni-2b", http://lfm3-omni:8080) keeps working unchanged.
+      - --alias
+      - lfm3-vl-2b,lfm3-omni-2b
+      - --jinja
+      - --reasoning
+      - "off"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --n-gpu-layers
+      - "99"
+      - --ctx-size
+      - "${LFM3_CTX:-262144}"
+      - --parallel
+      - "${LFM3_PARALLEL:-24}"
+      - --kv-unified
+      - --flash-attn
+      - "on"
+      # q8_0 KV halves the cache. A segment request (8 frames + transcript + answer) takes
+      # ~8.4k tokens, so 24 slots fill ~200k of the shared pool; 32 filled all of it and
+      # requests failed with "Context size has been exceeded".
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --batch-size
+      - "4096"
+      - --ubatch-size
+      - "1024"
+      - --image-max-tokens
+      - "2048"
+      - --cache-ram
+      - "0"
+      - --temp
+      - "0"
+      - --threads
+      - "4"
+      - --metrics
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+    networks: [shared]
+
+  inkling-caption:
+    profiles: ["inkling"]
+    image: *llama-image
+    container_name: inkling-caption
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - "/media/tinhanhnguyen/sub/system/models/inkling2_mini:/models:ro"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - -m
+      - /models/Inkling-2-Mini-NVFP4.gguf
+      - --mmproj
+      - /models/mmproj-Inkling-2-Mini-BF16.gguf
+      - --alias
+      - inkling-2-mini
+      - --jinja
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --fit
+      - "off"
+      - --n-gpu-layers
+      - "99"
+      - --override-tensor
+      - 'blk\.([0-5]|1[89]|2[0-3])\.ffn_.*_exps\.weight=CPU'
+      - --ctx-size
+      - "40960"
+      - --parallel
+      - "4"
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --flash-attn
+      - "on"
+      - --batch-size
+      - "2048"
+      - --ubatch-size
+      - "512"
+      - --image-max-tokens
+      - "1024"
+      - --chat-template-kwargs
+      - '{"reasoning_effort":"none"}'
+      - --threads
+      - "6"
+      - --threads-batch
+      - "6"
+      - --cpu-mask
+      - "0x555"
+      - --cpu-mask-batch
+      - "0x555"
+      - --cpu-strict
+      - "1"
+      - --cpu-strict-batch
+      - "1"
+      - --temp
+      - "0.6"
+      - --top-p
+      - "0.95"
+      - --reasoning-format
+      - auto
+      - --metrics
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+    networks: [shared]
+
+  qwen3-asr:
+    image: *llama-image
+    container_name: qwen3-asr
+    ports:
+      - "127.0.0.1:8086:8080"
+    volumes:
+      - "/media/tinhanhnguyen/sub/system/models/qwen3_asr_1.7b:/models:ro"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - -m
+      - /models/Qwen3-ASR-1.7B-Q8_0.gguf
+      - --mmproj
+      - /models/mmproj-Qwen3-ASR-1.7B-BF16.gguf
+      - --alias
+      - Qwen/Qwen3-ASR-1.7B
+      - --jinja
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --n-gpu-layers
+      - "99"
+      - --ctx-size
+      - "${ASR_CTX:-16384}"
+      - --parallel
+      - "${ASR_PARALLEL:-8}"
+      - --kv-unified
+      - --flash-attn
+      - "on"
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --cache-ram
+      - "0"
+      - --threads
+      - "4"
+      - --metrics
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+    networks: [shared]
+
+  triton-server:
+    image: nvcr.io/nvidia/tritonserver:25.11-py3
+    container_name: triton-server
+    shm_size: "1gb"
+    volumes:
+      - "./triton_infra/cua_data/autoshot/config.pbtxt:/opt/tritonserver/model_repository/autoshot/config.pbtxt:ro"
+      - "/media/tinhanhnguyen/sub/system/models/autoshot:/opt/tritonserver/model_repository/autoshot/1:ro"
+    environment:
+      OMP_NUM_THREADS: "4"
+      ONNXRUNTIME_INTRA_OP_NUM_THREADS: "4"
+      ONNXRUNTIME_INTER_OP_NUM_THREADS: "1"
+    command: >
+      tritonserver
+      --model-repository=/opt/tritonserver/model_repository
+      --strict-model-config=false
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v2/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+    networks: [shared]
+
+networks:
+  shared:
+    external: true
+    name: video_shared_net
