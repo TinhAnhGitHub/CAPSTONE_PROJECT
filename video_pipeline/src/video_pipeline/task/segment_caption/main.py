@@ -17,6 +17,8 @@ from video_pipeline.core.client.llm_provider.openrouter import OpenRouterClient,
 from video_pipeline.task.kg_graph.models import CostTracker
 from video_pipeline.config import get_settings
 from video_pipeline.task.image_extraction.helper import FastFrameReader, get_segment_frame_indices
+from video_pipeline.task.segment_caption.segment_plan import PLANNED_SEGMENT_SOURCE
+from video_pipeline.task.video_utils import frames_to_timestamp
 
 
 SEGMENT_CAPTION_CONFIG = TaskConfig.from_yaml("segment_caption")
@@ -26,82 +28,78 @@ class OutputCaptionSegment(BaseModel):
     summary_caption: str = Field(
         ...,
         description=(
-            "A concise overall summary describing what is happening in the segment. "
-            "It should capture the main activities, visual elements, and relevant audio cues "
-            "(such as speech, music, or sound effects) that define the scene. "
-            "The summary should represent the segment as a whole rather than focusing on small details."
+            "One paragraph on what the user does on the computer in this segment: the "
+            "application and screen they are in, the task they are working towards, and how "
+            "the screen changes as a result."
         ),
+        json_schema_extra={"maxLength": 1500},
     )
 
     event_captions: list[str] = Field(
         default_factory=list,
         description=(
-            "A list of short, atomic event descriptions occurring within the segment. "
-            "Each caption should describe a single, distinct action or event that can be clearly "
-            "observed or inferred from the scene (e.g., a person speaking, a door opening, a dog running). "
-            "Think of these as multiple micro-observations from different viewers describing what they notice. "
-            "Each item should focus on only one event and avoid combining multiple actions into a single caption."
+            "The user's GUI actions in chronological order, one action per item, naming the "
+            "exact UI element and visible label (e.g. 'Clicks the Insert menu', "
+            "'Types \"=SUM(B2:B9)\" into cell B10', 'Selects Bold in the toolbar')."
         ),
+        json_schema_extra={"maxItems": 16, "items": {"type": "string", "maxLength": 200}},
     )
 
 
 CAPTION_SYSTEM_PROMPT = """
-You are an expert in multimodal video understanding.
+You describe screen recordings of people using a computer. You get frames from one segment of
+the recording in time order, each labelled with its timestamp, and sometimes the narrator's
+transcript for the same time span.
 
-Your task is to generate a structured caption following the schema `OutputCaptionSegment`.
+Your job is to work out what the user did on the computer between the frames: which
+application and screen they are in, which UI elements they used (menus, buttons, tabs, fields,
+dialogs, cells, files, links), what they typed or selected, and how the screen changed.
 
-The output must contain two fields:
-1. summary_caption
-2. event_captions
+summary_caption (one paragraph, at most 120 words):
+- Name the application or website and the part of it on screen.
+- Say what the user is trying to get done and how far they get in this segment.
+- Mention the important on-screen state: open dialogs, selected items, values entered.
 
----------------------
-summary_caption
----------------------
-Write a concise summary describing the segment as a whole.
+event_captions (chronological list, one GUI action per item, 4-15 words each):
+- Start each item with a verb for the user's action: Clicks, Double-clicks, Right-clicks,
+  Types, Selects, Drags, Scrolls, Opens, Closes, Switches to, Presses, Hovers over.
+- Name the exact element and copy its visible label or text, e.g.
+  "Clicks the Insert menu", "Types =SUM(B2:B9) into cell B10",
+  "Selects Bold in the formatting toolbar", "Presses Ctrl+S to save the file".
+- Infer an action from what changes between consecutive frames (a menu appears, text grows,
+  a dialog opens, the selection moves). Do not invent actions that the frames do not support.
+- List each action once: one click is one item, not "Clicks X" followed by "Selects X".
+- Only list actions in the frames you were given; do not pad the list to reach a length.
+- If nothing changes on screen, return one item describing what the user is looking at.
 
-Requirements:
-- Maximum length: 125 words
-- Write as ONE coherent paragraph.
-- Describe the overall situation, key entities, and the main progression of events.
-- Use both visual information and audio transcript when available.
-- Focus on:
-  • important people, objects, locations, and on-screen elements
-  • major actions and how they unfold
-  • context or setting when relevant
-  • the central event or narrative of the segment
+Transcript:
+- When there is one, use it only to name or disambiguate actions you can see (for example the
+  shortcut the narrator says they press). Do not caption narration that has no on-screen
+  action, and do not repeat it verbatim.
+- When there is none, rely on the frames alone.
 
-Avoid:
-- frame-by-frame narration
-- bullet points or lists
-- repeating transcript verbatim
-- speculation beyond visible or audible evidence
-
-
----------------------
-event_captions
----------------------
-Provide a list of short event descriptions representing atomic observations within the segment.
-
-Requirements:
-- Each item must describe ONE distinct action or event.
-- Each caption should be short (5–15 words recommended).
-- Focus on clearly observable actions or audio events.
-- Write them as independent statements.
-
-Examples of good event captions:
-- "A man opens a car door."
-- "Two people shake hands."
-- "A dog runs across the street."
-- "The narrator mentions the Apollo mission."
-
-Avoid:
-- combining multiple events in one caption
-- long sentences
-- repeating the summary
-- vague descriptions like "something happens"
-
-The event list should represent multiple small observations that together reflect what happens during the segment.
+Base every statement on the frames and transcript. Do not guess at content that is unreadable.
 """
+
+
+def segment_user_content(
+    frames: list[tuple[str, str]], transcript: str
+) -> list[dict[str, object]]:
+    """User message: each frame after a timestamp label, then the transcript (if any)."""
+    content: list[dict[str, object]] = []
+    for position, (timestamp, data_url) in enumerate(frames, start=1):
+        content.append({"type": "text", "text": f"Frame {position} at {timestamp}:"})
+        content.append({"type": "image_url", "image_url": {"url": data_url}})
+    transcript = transcript.strip()
+    content.append(
+        {
+            "type": "text",
+            "text": f"Narrator transcript for this segment:\n{transcript}"
+            if transcript
+            else "No narration for this segment; use the frames only.",
+        }
+    )
+    return content
 
 
 @StageRegistry.register
@@ -122,6 +120,11 @@ class SegmentCaptionTask(BaseTask[list[AudioSegmentArtifact], tuple[list[Segment
         """
         logger = get_run_logger()
         logger.info(f"[SegmentCaptionTask] Preparing {len(input_data)} segment(s)")
+        # Shot segments are built in the flow, not by a task, so store them here: the
+        # captions' lineage rows point at them.
+        for segment in input_data:
+            if (segment.metadata or {}).get("source") == PLANNED_SEGMENT_SOURCE:
+                await self.artifact_visitor.visit_artifact(segment)
         return input_data
 
     async def execute(
@@ -138,7 +141,7 @@ class SegmentCaptionTask(BaseTask[list[AudioSegmentArtifact], tuple[list[Segment
             Tuple of (artifacts, cost_tracker) for cost monitoring.
         """
         logger = get_run_logger()
-        n_frames = self.config.additional_kwargs.get("n_frames", 6)
+        n_frames = self.config.additional_kwargs.get("n_frames", 8)
         max_concurrent = self.config.additional_kwargs.get("max_concurrent", 5)
         model = self.config.additional_kwargs.get("model", "qwen/qwen3-vl-32b-instruct")
 
@@ -172,30 +175,23 @@ class SegmentCaptionTask(BaseTask[list[AudioSegmentArtifact], tuple[list[Segment
 
                     frame_indices = get_segment_frame_indices(start_frame, end_frame, n_frames)
 
-                    image_blocks = []
+                    frames: list[tuple[str, str]] = []
                     for fi in frame_indices:
                         try:
                             frame_bytes = reader.get_frame(fi)
                             data_url = client.encode_image_bytes(frame_bytes, mime="image/webp")
-                            image_blocks.append(
-                                {"type": "image_url", "image_url": {"url": data_url}}
-                            )
+                            frames.append((frames_to_timestamp(fi, fps), data_url))
                         except Exception as e:
                             logger.warning(f"Failed to extract frame {fi}: {e}")
 
-                    if not image_blocks:
+                    if not frames:
                         logger.warning(f"No frames extracted for segment {seg.segment_index}, skipping")
                         return None, {}
-
-                    user_text = f"Audio Transcript:\n{seg.audio_text}"
 
                     messages = [
                         SystemMessage(content=CAPTION_SYSTEM_PROMPT),
                         HumanMessage(
-                            content=[
-                                *image_blocks,
-                                {"type": "text", "text": user_text},
-                            ]
+                            content=segment_user_content(frames, seg.audio_text)  # type: ignore[arg-type]
                         ),
                     ]
 
@@ -338,6 +334,7 @@ async def segment_caption_chunk_task(
         model=model,
         base_url=base_url,
         api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "")),
+        **OpenRouterConfig.options_from(SEGMENT_CAPTION_CONFIG.additional_kwargs),
     )
 
     task_impl = SegmentCaptionTask(
