@@ -6,6 +6,13 @@ deployments:
     parameters: {}
     concurrency_limit: 3
 
+  - name: video-data-deployment
+    entrypoint: src/video_pipeline/flow/data_flow.py:video_data_flow
+    work_pool:
+      name: local-pool
+    parameters: {}
+    concurrency_limit: 6  # LFM3-Omni (24 slots, segment captions) and Qwen3-ASR (8 slots) share the GPU
+
   # - name: poc-deployment
   #   entrypoint: src/video_pipeline/flow/submain.py:single_video_processing_flow
   #   work_pool:

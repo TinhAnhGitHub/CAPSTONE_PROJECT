@@ -168,12 +168,14 @@ class ImageCaptionOCRTask(BaseTask[list[ImageArtifact], tuple[list[ImageCaptionA
                 image_id=image_artifact.artifact_id,
                 user_id=image_artifact.user_id,
                 object_name=(
-                    f"caption/image/{image_artifact.related_video_id}/"
+                    f"results/captions/{image_artifact.related_video_id}/"
                     f"{image_artifact.frame_index:08d}_{image_artifact.timestamp}.json"
                 ),
                 metadata={**caption_payload, "usage": usage},
             )
 
+            # Small models sometimes repeat one UI label; keep each text once, in order.
+            caption_result.ocr_texts = list(dict.fromkeys(caption_result.ocr_texts))
             ocr_text = "\n".join(caption_result.ocr_texts) if caption_result.ocr_texts else ""
             ocr_payload = {
                 "ocr_text": ocr_text,
@@ -194,7 +196,7 @@ class ImageCaptionOCRTask(BaseTask[list[ImageArtifact], tuple[list[ImageCaptionA
                 image_id=image_artifact.artifact_id,
                 user_id=image_artifact.user_id,
                 object_name=(
-                    f"ocr/image/{image_artifact.related_video_id}/"
+                    f"results/ocr/{image_artifact.related_video_id}/"
                     f"{image_artifact.frame_index:08d}_{image_artifact.timestamp}.json"
                 ),
                 metadata={"ocr_text": ocr_text, "ocr_texts": caption_result.ocr_texts, "usage": usage},
@@ -312,6 +314,7 @@ async def image_caption_ocr_chunk_task(
         api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "")),
         model=IMAGE_CAPTION_OCR_CONFIG.additional_kwargs["model"],
         base_url=IMAGE_CAPTION_OCR_CONFIG.additional_kwargs["base_url"],
+        **OpenRouterConfig.options_from(IMAGE_CAPTION_OCR_CONFIG.additional_kwargs),
     )
     logger.info(f"[ImageCaptionOCRChunk] OpenRouter config | model={openrouter_config.model}")
 

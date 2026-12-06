@@ -13,6 +13,7 @@ class MergeList(BaseModel):
             "List of conservative merge rules over raw ASR segments. "
             "Return None when no merge is necessary."
         ),
+        json_schema_extra={"maxItems": 64},
     )
     
 

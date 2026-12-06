@@ -43,6 +43,17 @@ def autoshot_artifact_cache_key(
     return f"autoshot-{video_artifact.video_id}-{url_hash}"
 
 
+def segment_plan_cache_key(_context: Any, parameters: dict[str, Any]) -> str | None:
+    """Cache key: video_id + url hash + the planning limits."""
+    video_artifact = parameters.get("video_artifact")
+    if video_artifact is None:
+        return None
+    url_hash = _hash_string(video_artifact.video_minio_url)
+    limits = parameters.get("limits") or {}
+    limits_hash = _hash_string(repr(sorted(limits.items())), 8)
+    return f"seg-plan-v1-{video_artifact.video_id}-{url_hash}-{limits_hash}"
+
+
 def asr_batch_cache_key(
     _context: Any, parameters: dict[str, Any]
 ) -> str | None:
@@ -117,6 +128,8 @@ def segment_caption_cache_key(
     """Cache key: video_id + sorted frame ranges + version.
 
     Version 2: returns tuple (artifacts, cost_tracker) instead of just artifacts.
+    Version 3: shot-based segments, timestamped frames and the computer-use prompt.
+    Version 4: redo after LFM3-VL-2B failed every WebP frame and v3 cached empty results.
     """
     segments = parameters.get("segments")
     if not segments:
@@ -131,7 +144,7 @@ def segment_caption_cache_key(
 
     key_string = "|".join(sorted(key_parts))
     key_hash = _hash_string(key_string)
-    return f"seg-cap-v2-{video_id}-{key_hash}"
+    return f"seg-cap-v4-{video_id}-{key_hash}"
 
 
 def segment_caption_embedding_cache_key(
@@ -171,7 +184,7 @@ def image_batch_cache_key_caption(
 
     key_string = "|".join(sorted(key_parts))
     key_hash = _hash_string(key_string)
-    return f"img-{video_id}-{key_hash}"
+    return f"img-v2-{video_id}-{key_hash}"
 
 
 def image_batch_cache_key_embedding(
@@ -211,7 +224,7 @@ def image_batch_cache_key_ocr(
 
     key_string = "|".join(sorted(key_parts))
     key_hash = _hash_string(key_string)
-    return f"img-ocr-{video_id}-{key_hash}"
+    return f"img-ocr-v2-{video_id}-{key_hash}"
 
 
 def image_extraction_batch_cache_key(
@@ -435,6 +448,7 @@ CACHE_KEY_FUNCTIONS: dict[str, Any] = {
     "video_registration_cache_key": video_registration_cache_key,
     "video_artifact_cache_key": video_artifact_cache_key,
     "autoshot_artifact_cache_key": autoshot_artifact_cache_key,
+    "segment_plan_cache_key": segment_plan_cache_key,
     "asr_batch_cache_key": asr_batch_cache_key,
     "audio_segment_cache_key": audio_segment_cache_key,
     "segment_embedding_cache_key": segment_embedding_cache_key,

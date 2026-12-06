@@ -284,6 +284,7 @@ async def audio_segment_task(
         api_key=SecretStr(os.environ.get("OPENROUTER_API_KEY", "")),
         model=model,
         base_url=base_url,
+        **OpenRouterConfig.options_from(AUDIO_SEGMENT_CONFIG.additional_kwargs),
     )
 
     task_impl = AudioSegmentTask(

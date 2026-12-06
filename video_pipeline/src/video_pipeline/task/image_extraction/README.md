@@ -35,7 +35,7 @@ Type: `list[ImageArtifact]`
 | `frame_index` | Extracted frame number. |
 | `timestamp` | Human-readable timestamp derived from FPS. |
 | `timestamp_sec` | Numeric timestamp in seconds. |
-| `object_name` | MinIO path under `images/{video_id}/...webp`. |
+| `object_name` | MinIO path under `frames/{video_id}/...webp`. |
 | `minio_url_path` | Stored image URL. |
 | `autoshot_artifact_id` | Source shot artifact ID. |
 

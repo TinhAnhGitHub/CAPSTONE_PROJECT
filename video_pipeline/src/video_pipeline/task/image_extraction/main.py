@@ -102,7 +102,7 @@ class ImageExtractionTask(BaseTask[list[ImageItem], list[ImageArtifact]]):
             autoshot_artifact_id=str(autoshot_artifact.artifact_id),
             user_id=autoshot_artifact.user_id,
             content_type="image/webp",
-            object_name=f"images/{autoshot_artifact.related_video_id}/{frame_index:08d}_{timestamp}.webp",
+            object_name=f"frames/{autoshot_artifact.related_video_id}/{frame_index:08d}_{timestamp}.webp",
         )
         return artifact, frame_bytes
 
